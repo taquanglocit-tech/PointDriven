@@ -1,0 +1,35 @@
+{
+  "name": "point-driven",
+  "version": "0.1.0",
+  "description": "CVAT plugin for high‑performance 3D ADAS point‑cloud labeling",
+  "main": "dist/point-driven.bundle.js",
+  "scripts": {
+    "build": "webpack --config webpack.config.js",
+    "watch": "webpack --watch",
+    "start": "npm run build"
+  },
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@reduxjs/toolkit": "^2.2.1",
+    "antd": "^5.12.0",
+    "lodash.debounce": "^4.0.8",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-redux": "^9.0.2",
+    "three": "^0.165.0"
+  },
+  "devDependencies": {
+    "@types/lodash.debounce": "^4.0.9",
+    "@types/react": "^18.2.55",
+    "@types/react-dom": "^18.2.19",
+    "@types/react-redux": "^7.1.33",
+    "@types/three": "^0.187.0",
+    "css-loader": "^7.1.2",
+    "style-loader": "^3.3.4",
+    "ts-loader": "^9.5.1",
+    "typescript": "^5.4.2",
+    "webpack": "^5.92.0",
+    "webpack-cli": "^5.1.4"
+  }
+}
