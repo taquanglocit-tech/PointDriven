@@ -90,7 +90,8 @@
     if (S.maxDistM === undefined) S.maxDistM = 80;
     if (S.heatmapGain === undefined) S.heatmapGain = 1.2;
     if (S.colorMode === undefined) S.colorMode = S.colorByIntensity ? 'heat' : 'label';
-    if (S.batchCoordMode === undefined) S.batchCoordMode = 'local'; // 'local' (theo thân xe) | 'world' (theo toạ độ bản đồ)
+    if (S.showGroundGuide === undefined) S.showGroundGuide = true;
+    if (S.showNeighborBoxes === undefined) S.showNeighborBoxes = true;
     if (S.frameFilterMode === undefined) S.frameFilterMode = 'all'; // 'all' | 'kf_only' | 'outside'
     if (S.showInnerClip === undefined) S.showInnerClip = true;
     if (S.showBoundary === undefined) S.showBoundary = false;
@@ -106,6 +107,25 @@
 
     let track = store.track(initialTrackId ?? app.currentTrackId) || tracks[0];
     let grid = null;
+    const getNeighborsForFrame = (frame) => {
+      const out = [];
+      for (const other of store.tracks.values()) {
+        if (other.id === track.id) continue;
+        const pos = other.boxAt ? other.boxAt(frame) : other.at(frame);
+        if (!pos || pos.outside) continue;
+        const box = pos.box;
+        out.push({
+          id: other.id,
+          uiId: other.uiId,
+          color: other.labelColor || '#8c8c8c',
+          box,
+          corners: G.boxCorners(box),
+          radius: 0.5 * Math.hypot(box.s[0], box.s[1], box.s[2]),
+          outside: !!pos.outside,
+        });
+      }
+      return out;
+    };
     let rows = new Map();
     let selectedFrames = new Set();
     let lastSelectedFrame = null;
@@ -1689,7 +1709,7 @@
         targetFrames = [...selectedFrames];
       } else if (S.syncSize) {
         targetFrames = [];
-        for (const f of track.frames()) {
+        for (const f of track.shapes.map((s) => s.frame)) {
           if (!curProf && pm?.getFrameProfileId(track.id, f)) continue;
           targetFrames.push(f);
         }
@@ -1897,7 +1917,9 @@
         ),
         h('div', { class: 'c2-menu-divider' }),
         makeCheckboxItem('Khóa & Đồng bộ L/W/H', 'syncSize', 'Tự động đồng bộ kích thước sang các frame chưa gán cấu hình riêng'),
-        makeCheckboxItem('Cho phép xoay Pitch/Roll', 'allowTilt', 'Cho phép xoay góc nghiêng Pitch (Side) và Roll (Front)')
+        makeCheckboxItem('Cho phép xoay Pitch/Roll', 'allowTilt', 'Cho phép xoay góc nghiêng Pitch (Side) và Roll (Front)'),
+        makeCheckboxItem('Thanh căn mặt đất (Side/Front)', 'showGroundGuide', 'Vẽ đường nét đứt mờ kéo dài từ đáy hộp trên mặt Side và Front'),
+        makeCheckboxItem('Hiện box lân cận (Top/Side/Front)', 'showNeighborBoxes', 'Hiện các cuboid lân cận bằng khung dây mảnh')
       );
       root.append(menu);
     }
@@ -2009,8 +2031,7 @@
             for (const f of targetList) {
               const p = track.at(f);
               if (p) {
-                const b = G.cloneBox(p.box);
-                b.s = refPos.box.s.slice();
+                const b = G.resizeKeepBottom(p.box, refPos.box.s);
                 track.setBox(f, b);
               }
             }
@@ -2708,8 +2729,8 @@
           title: isKf ? 'Xóa keyframe để trở thành frame nội suy (Phím K)' : 'Chốt vị trí hiện tại thành keyframe cố định (Phím K)',
           style: { display: 'inline-flex', alignItems: 'center', gap: '4px' },
           onclick: () => {
-            if (isKf) track.removeKeyframe(minF);
-            else track.createKeyframe(minF);
+            if (isKf) track.removeKeyframesBatch([minF]);
+            else track.createKeyframesBatch([minF]);
             afterEdit();
             app.setStatus(isKf ? `Đã xóa Keyframe f${minF}` : `Đã chốt Keyframe f${minF}`, 'ok');
           }
@@ -2825,7 +2846,6 @@
 
       // Khi chọn nhiều frames (selectedFrames.size > 1)
       // Dữ liệu luôn theo hệ quy chiếu thân xe (Local theo xe ego)
-      S.batchCoordMode = 'local';
 
       const dxIn = h('input', { type: 'number', step: '0.05', value: '0', style: { width: '45px' } });
       const dyIn = h('input', { type: 'number', step: '0.05', value: '0', style: { width: '45px' } });
@@ -2835,26 +2855,21 @@
         class: 'primary small',
         onclick: () => {
           const dx = Number(dxIn.value) || 0, dy = Number(dyIn.value) || 0, dz = Number(dzIn.value) || 0;
-          if (S.batchCoordMode === 'local') {
-            track.recordUndo();
-            for (const f of selectedFrames) {
-              const pos = track.at(f);
-              if (!pos) continue;
-              const box = G.cloneBox(pos.box);
-              const ax = G.axes(box.r);
-              // dx: mũi xe tiến/lùi (ex), dy: ngang trái/phải (ey), dz: cao độ (ez)
-              box.c = G.add(box.c, G.add(
-                G.scale(ax.ex, dx),
-                G.add(G.scale(ax.ey, dy), G.scale(ax.ez, dz))
-              ));
-              track.setBox(f, box);
-            }
-            track.dirty = true;
-          } else {
-            track.shiftBatch([...selectedFrames], [dx, dy, dz]);
+          track.recordUndo();
+          for (const f of selectedFrames) {
+            const pos = track.at(f);
+            if (!pos) continue;
+            const box = G.cloneBox(pos.box);
+            const ax = G.axes(box.r);
+            box.c = G.add(box.c, G.add(
+              G.scale(ax.ex, dx),
+              G.add(G.scale(ax.ey, dy), G.scale(ax.ez, dz))
+            ));
+            track.setBox(f, box);
           }
+          track.dirty = true;
           afterEdit();
-          app.setStatus(`Đã tịnh tiến ${selectedFrames.size} frames (${S.batchCoordMode}) lượng [${dx}, ${dy}, ${dz}]`, 'ok');
+          app.setStatus(`Đã tịnh tiến ${selectedFrames.size} frames theo trục thân xe [${dx}, ${dy}, ${dz}]`, 'ok');
         }
       }, 'Dịch (Shift)');
 
@@ -3428,16 +3443,34 @@
         settings: { ...settings, zoom: { top: 1, side: 1, front: 1 } },
         getCloud,
         getBox: (f) => track.at(f),
-        onEditStart: () => {
+        getNeighbors: getNeighborsForFrame,
+        onEditStart: (frame) => {
           if (app.snapshot) app.snapshot([track.id]);
           else track.snapshot();
+          startDragBoxes = new Map();
+          for (const sh of track.shapes) startDragBoxes.set(sh.frame, G.cloneBox(G.pointsToBox(sh.points)));
         },
-        onEdit: (f, box) => {
+        onEdit: (f, box, editMeta) => {
+          const originBox = startDragBoxes.get(f) || track.at(f)?.box || box;
+          const sizeChanged = [0, 1, 2].some((i) => Math.abs(box.s[i] - originBox.s[i]) > 1e-4);
           track.setBox(f, box);
+          if (settings.syncSize && sizeChanged) {
+            const pm = store.profileManager;
+            for (const sh of track.shapes) {
+              if (sh.frame === f || pm?.getFrameProfileId(track.id, sh.frame)) continue;
+              const orig = startDragBoxes.get(sh.frame) || G.pointsToBox(sh.points);
+              const next = G.resizeKeepBottom(orig, box.s);
+              sh.points = G.boxToPoints(next, sh.points);
+              rows.get(sh.frame)?.refresh(true);
+            }
+          }
           rows.get(f)?.refresh(true);
           renderAll();
         },
-        onEditEnd: () => afterEdit(),
+        onEditEnd: () => {
+          startDragBoxes.clear();
+          afterEdit();
+        },
         onEditCancel: () => app.dropLastSnapshot?.(),
         onZoom: (c) => { zoomLbl.textContent = `${Math.round(c.zoom * 100)}%`; },
       });
@@ -4151,15 +4184,14 @@
         settings,
         getCloud,
         getBox: (frame) => track.at(frame),
+        getNeighbors: getNeighborsForFrame,
         onEditStart: (frame) => {
           if (app.snapshot) app.snapshot([track.id]);
           else track.snapshot();
           startDragBoxes = new Map();
-          if (selectedFrames.has(frame) && selectedFrames.size > 1) {
-            for (const f of selectedFrames) {
-              const p = track.at(f);
-              if (p) startDragBoxes.set(f, G.cloneBox(p.box));
-            }
+          for (const sh of track.shapes) {
+            const p = G.pointsToBox(sh.points);
+            startDragBoxes.set(sh.frame, G.cloneBox(p));
           }
         },
         onEdit: (frame, box, editMeta) => {
@@ -4214,18 +4246,11 @@
               if (!orig) continue;
               let b = G.cloneBox(orig);
               if (selectedFrames.has(f)) {
-                if (S.batchCoordMode === 'world') {
-                  // Di chuyển theo hệ toạ độ bản đồ thế giới (World XYZ)
-                  b.c = [orig.c[0] + deltaWorld[0], orig.c[1] + deltaWorld[1], orig.c[2] + deltaWorld[2]];
-                } else {
-                  // Di chuyển theo hệ trục thân xe của frame f (Local):
-                  // Nếu ở Frame đang kéo bạn đẩy xe tiến lên mũi xe du mét, thì ở Frame f xe cũng tiến lên đúng du mét theo đầu xe của nó!
-                  const targetAx = G.axes(orig.r);
-                  b.c = G.add(orig.c, G.add(
-                    G.scale(targetAx.ex, du),
-                    G.add(G.scale(targetAx.ey, dv), G.scale(targetAx.ez, dw))
-                  ));
-                }
+                const targetAx = G.axes(orig.r);
+                b.c = G.add(orig.c, G.add(
+                  G.scale(targetAx.ex, du),
+                  G.add(G.scale(targetAx.ey, dv), G.scale(targetAx.ez, dw))
+                ));
 
                 // Xoay theo góc xoay cục bộ của chính frame f:
                 if (isRotateOp) {
@@ -4257,9 +4282,9 @@
                 if (f === frame) {
                   track.setBox(frame, box);
                 } else {
-                  const p = track.at(f);
-                  if (p) {
-                    const b = G.resizeKeepBottom(p.box, box.s);
+                  const orig = startDragBoxes.get(f);
+                  if (orig) {
+                    const b = G.resizeKeepBottom(orig, box.s);
                     track.setBox(f, b);
                     rows.get(f)?.refresh(true);
                   }
@@ -4271,9 +4296,9 @@
                 for (const sh of track.shapes) {
                   const f = sh.frame;
                   if (f !== frame && !pm?.getFrameProfileId(track.id, f)) {
-                    sh.points[6] = box.s[0];
-                    sh.points[7] = box.s[1];
-                    sh.points[8] = box.s[2];
+                    const orig = startDragBoxes.get(f) || G.pointsToBox(sh.points);
+                    const next = G.resizeKeepBottom(orig, box.s);
+                    sh.points = G.boxToPoints(next, sh.points);
                     rows.get(f)?.refresh(true);
                   }
                 }
@@ -4370,8 +4395,6 @@
         }
         const targetView = activeHoverResult?.cell?.view ?? 'top';
         const pos = (targetFrame !== null && targetFrame !== undefined && track) ? track.at(targetFrame) : null;
-        console.log('[MultiFrame onKey]', k, { targetFrame, hasPos: !!pos, trackId: track?.id, targetView });
-
         // Phím H: Căn hướng đầu xe tự động theo vector di chuyển (Auto-Heading)
         if (k === 'h' && track && !e.ctrlKey && !e.altKey && !e.metaKey) {
           const targets = selectedFrames.size > 0 ? [...selectedFrames] : (targetFrame != null ? [targetFrame] : []);

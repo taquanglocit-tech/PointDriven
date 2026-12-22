@@ -209,6 +209,7 @@
       activeGrids.add(this);
       this.cells = new Set();
       this.buffers = new Map(); // frame -> { posBuf, intBuf, count }
+      this.neighborCache = new Map();
       this.drag = null;
       this.pending = false;
 
@@ -363,6 +364,19 @@
         this.buffers.delete(frame);
       }
       this.requestRender();
+    }
+
+    invalidateNeighbors() {
+      this.neighborCache.clear();
+      this.requestRender();
+    }
+
+    getNeighborsCached(frame) {
+      if (!this.settings.showNeighborBoxes) return [];
+      if (this.neighborCache.has(frame)) return this.neighborCache.get(frame);
+      const neighbors = this.getNeighbors?.(frame) || [];
+      this.neighborCache.set(frame, neighbors);
+      return neighbors;
     }
 
     requestRender() {
@@ -655,6 +669,75 @@
 
     drawBox(ctx, cell, pos, cam, rect, ppm, noPoints) {
       const box = pos.box;
+
+      if (!cell.orbit && (cell.view === 'side' || cell.view === 'front') && this.settings.showGroundGuide !== false) {
+        const ax = G.axes(box.r);
+        const bottom = [0, 0, -box.s[2] / 2];
+        const halfSpan = Math.max(12, (rect.w / Math.max(1, ppm)) * 0.75);
+        const localEnds = cell.view === 'side'
+          ? [[-halfSpan, bottom[1], bottom[2]], [halfSpan, bottom[1], bottom[2]]]
+          : [[bottom[0], -halfSpan, bottom[2]], [bottom[0], halfSpan, bottom[2]]];
+        const p0 = this.project(G.localToWorld(localEnds[0], box.c, ax), cam, cell.view, rect, ppm);
+        const p1 = this.project(G.localToWorld(localEnds[1], box.c, ax), cam, cell.view, rect, ppm);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(19, 194, 194, 0.50)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (this.settings.showNeighborBoxes !== false) {
+        const neighbors = this.getNeighborsCached(cell.frame);
+        const V = VIEWS[cell.view];
+        ctx.save();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#8c8c8c';
+        ctx.globalAlpha = 0.45;
+        ctx.setLineDash([]);
+        const axMain = G.axes(box.r);
+        const mainPos = box.c;
+        for (const neighbor of neighbors) {
+          if (!neighbor?.box || neighbor.outside) continue;
+          const neighborBox = neighbor.box;
+          const ax = G.axes(neighborBox.r);
+          const halfU = rect.w / (2 * Math.max(1, ppm));
+          const halfV = rect.h / (2 * Math.max(1, ppm));
+          const delta = G.sub(neighborBox.c, mainPos);
+          if (Math.hypot(G.dot(delta, cam.ax[V.u]), G.dot(delta, cam.ax[V.v])) > halfU + halfV + neighbor.radius) continue;
+          if (!cell.orbit && cell.view !== 'top') {
+            const corners = G.boxCorners(neighborBox);
+            let dMin = Infinity, dMax = -Infinity;
+            for (const p of corners) {
+              const d = G.dot(G.sub(p, cam.c), cam.ax[V.d]);
+              dMin = Math.min(dMin, d);
+              dMax = Math.max(dMax, d);
+            }
+            const hd = cam.half[V.di];
+            if (dMax < -hd - (this.settings.slab || 1) || dMin > hd + (this.settings.slab || 1)) continue;
+          }
+          const corners = G.boxCorners(neighborBox);
+          const projected = corners.map((p) => {
+            if (cell.orbit) {
+              const w = G.sub(p, cam.c);
+              const u = G.dot(w, cell.orbit.u);
+              const v = G.dot(w, cell.orbit.v);
+              return [rect.w / 2 + u * ppm + cam.pan[0], rect.h / 2 - v * ppm + cam.pan[1]];
+            }
+            return this.project(p, cam, cell.view, rect, ppm);
+          });
+          ctx.beginPath();
+          for (const [i, j] of G.BOX_EDGES) {
+            ctx.moveTo(projected[i][0], projected[i][1]);
+            ctx.lineTo(projected[j][0], projected[j][1]);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       // Chế độ Hold-to-Orbit 3D: vẽ khung dây 12 cạnh 3D + mặt trước nổi bật + mũi tên hướng đầu xe 3D
       if (cell.orbit) {

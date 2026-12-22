@@ -7,6 +7,13 @@
 
   let modalEl = null;
   let isHoldingGhost = false;
+  let lastPointerTarget = null;
+  let isPointerInsideDrawer = false;
+
+  document.addEventListener('pointermove', (e) => {
+    lastPointerTarget = e.target instanceof Element ? e.target : null;
+    isPointerInsideDrawer = !!lastPointerTarget?.closest?.('#cvat-super-pro-root, .drawer');
+  }, true);
 
   function showHotkeysModal() {
     if (modalEl) { modalEl.remove(); modalEl = null; return; }
@@ -81,12 +88,11 @@
       { key: 'Q / E (Hover ô / Frame)', desc: 'Xoay góc theo mặt cắt ô (Top: Yaw, Side: Pitch, Front: Roll) 0.5° (Shift: 2.0°)' },
       { key: 'C (MultiFrame)', desc: 'Căn tâm thông minh (Align Center): gom điểm lòi về ruột hộp xe, bảo toàn kích thước chuẩn' },
       { key: 'X (MultiFrame)', desc: 'Nới vỏ an toàn (Expand Shell): ôm trọn hạt điểm 3cm bị cắt vách, có bộ lọc mật độ chống nuốt điểm' },
-      { key: 'Alt + Lăn chuột (Ô nhìn)', desc: 'Cuộn danh sách MultiFrame lên / xuống nhanh chóng' },
+      { key: 'Alt + Lăn chuột (MultiFrame)', desc: 'Cuộn danh sách frame trong danh sách / MultiFrame' },
       { key: 'Alt + L  /  P (Sidebar)', desc: 'Ghim cứng Track hiện tại (3 ô nhìn CVAT cố định, chống nhảy khi rê chuột)' },
       { key: 'Giữ Chuột phải / Alt + Kéo trái', desc: 'Xoay xem 3D tạm thời quanh hộp (Hold-to-Orbit 3D, thả chuột về 2D)' },
-      { key: 'F  /  Alt + F', desc: 'Đảo đầu xe 180° (Frame hiện tại hoặc các frame đang chọn)' },
-      { key: 'Shift + F', desc: 'Đảo đầu xe 180° (Toàn bộ các frame của track)' },
-      { key: 'G  /  Alt + G', desc: 'Hút đáy sát đất & tự xoay dốc địa hình (Nội suy mượt mà khi chọn nhiều frame)' },
+      { key: 'F  /  Shift + F  /  Alt + F', desc: 'Đảo đầu khi hover Top/Side/Front hoặc trong Drawer Case 2; ngoài Extension trả phím F về CVAT' },
+      { key: 'G  /  Alt + G', desc: 'Hút đáy sát đất khi hover Top/Side/Front hoặc trong Drawer Case 2; ngoài Extension trả phím G về CVAT' },
       { key: 'Ctrl + A (Case 2)', desc: 'Chọn toàn bộ (hoặc bỏ chọn) tất cả các frame đang hiển thị' },
       { key: 'Esc (Case 2)', desc: 'Hủy bỏ vùng chọn các frame (Bỏ chọn nhanh)' },
       { key: 'Home / End (Case 2)', desc: 'Nhảy tức thì tới frame đầu tiên / frame cuối cùng đang hiển thị' },
@@ -173,8 +179,24 @@
     for (const viewKey of ['top', 'side', 'front']) {
       const el = document.querySelector(`.cvat-canvas3d-${viewKey}view:hover`);
       if (el) return viewKey;
+      const overlay = document.querySelector(`.pd-overlay-${viewKey}.pd-cvat-view-hovered`);
+      if (overlay) return viewKey;
     }
     return null;
+  }
+
+  function isCursorInExtensionUI(e) {
+    if (document.querySelector('#cvat-super-pro-root:hover, .cvat-super-pro-hud:hover, #pd-static-modal-overlay:hover, #pd-interaction-tools:hover, .point-driven-hotkeys-modal:hover')) return true;
+    if (SP.views?.getActiveHoverCell?.()) return true;
+    if (isPointerInsideDrawer) return true;
+    if (e?.composedPath?.().some((el) => el?.id === 'cvat-super-pro-root' || el?.classList?.contains?.('drawer') || el?.classList?.contains?.('point-driven-hotkeys-modal') || el?.id === 'pd-static-modal-overlay')) return true;
+    let active = document.activeElement || SP.app?.shadow?.activeElement;
+    if (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active && active !== document.body && active.closest?.('#cvat-super-pro-root')) {
+      const tag = (active.tagName || '').toLowerCase();
+      if (!['input', 'textarea'].includes(tag) && !active.isContentEditable) return true;
+    }
+    return false;
   }
 
   function isInputActive() {
@@ -205,7 +227,7 @@
       'pageup', 'pagedown', 'home', 'end'
     ].includes(e.key.toLowerCase());
 
-    if (isCase2Active && isMultiframeKey && !e.altKey && !getHoveredCvatView()) {
+    if (isCase2Active && isMultiframeKey && !e.altKey && !getHoveredCvatView() && isCursorInExtensionUI(e)) {
       let activeEl = document.activeElement;
       if (activeEl?.shadowRoot?.activeElement) activeEl = activeEl.shadowRoot.activeElement;
       else if (SP.app?.shadow?.activeElement) activeEl = SP.app.shadow.activeElement;
@@ -314,7 +336,7 @@
     // Chuyển tiếp các phím thao tác và điều hướng cho Case 2 khi Drawer đang mở
     if (SP.app && !SP.app.isCollapsed && SP.app.currentTab === 'case2') {
       // 1. Phím Ctrl+A / Cmd+A: Chọn tất cả frame đang hiển thị
-      if ((e.ctrlKey || e.metaKey) && key === 'a' && !e.altKey && !e.shiftKey) {
+      if ((e.ctrlKey || e.metaKey) && key === 'a' && !e.altKey && !e.shiftKey && isCursorInExtensionUI(e)) {
         if (SP.app.mounted?.onKey?.(e)) {
           e.preventDefault();
           e.stopPropagation();
@@ -323,7 +345,7 @@
       }
 
       // 2. Phím Home / End: Nhảy về đầu / cuối danh sách hiển thị
-      if ((e.key === 'Home' || e.key === 'End') && !e.ctrlKey && !e.altKey) {
+      if ((e.key === 'Home' || e.key === 'End') && !e.ctrlKey && !e.altKey && isCursorInExtensionUI(e)) {
         if (SP.app.mounted?.onKey?.(e)) {
           e.preventDefault();
           e.stopPropagation();
@@ -348,7 +370,7 @@
         }
       }
 
-      if (isMultiframeControl && !e.altKey && !isInputActive()) {
+      if (isMultiframeControl && !e.altKey && !isInputActive() && isCursorInExtensionUI(e)) {
         if (SP.app.mounted?.onKey?.(e)) {
           e.preventDefault();
           e.stopPropagation();
@@ -358,7 +380,7 @@
       }
 
       // 4. Chuyển tiếp các phím thao tác nhanh O, U, K, I
-      if (['o', 'u', 'k', 'i'].includes(key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (['o', 'u', 'k', 'i'].includes(key) && !e.ctrlKey && !e.metaKey && !e.altKey && isCursorInExtensionUI(e)) {
         if (SP.app.mounted?.onKey?.(e)) {
           e.preventDefault();
           e.stopPropagation();
@@ -381,7 +403,7 @@
 
     // Phím Alt + L hoặc phím P: Ghim / Mở khóa đối tượng đang chọn (Chống nhảy khi di chuột qua xe khác)
     // Lưu ý: Không dùng phím L đơn để nhường cho tính năng gốc của CVAT (Lock/Unlock Annotation Geometry)
-    const isLockKey = (e.altKey && key === 'l') || (key === 'p' && !e.ctrlKey && !e.altKey && !e.metaKey);
+    const isLockKey = (e.altKey && key === 'l');
     if (isLockKey) {
       if (SP.app?.toggleObjectLock) {
         e.preventDefault();
@@ -392,10 +414,20 @@
 
     // Phím F: Đảo chiều 180 độ
     if (key === 'f' && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      if (!getHoveredCvatView() && SP.app && !SP.app.isCollapsed && SP.app.currentTab === 'case2' && SP.app.mounted?.onKey?.(e)) {
+      const hoveredView = getHoveredCvatView();
+      if (hoveredView) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+      } else if (isCursorInExtensionUI(e) && SP.app && !SP.app.isCollapsed && SP.app.currentTab === 'case2' && SP.app.mounted?.onKey?.(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
         return;
       }
+      if (!hoveredView && !isCursorInExtensionUI(e)) return;
+      if (!hoveredView) return;
+      e.preventDefault();
       const active = await SP.bridge.getActiveElement();
       if (active && active.activeId) {
         if (SP.app?.store?.track(active.activeId)) SP.app.snapshot([active.activeId]);
@@ -411,10 +443,20 @@
 
     // Phím G: Hút đáy mặt đất
     if (key === 'g' && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      if (!getHoveredCvatView() && SP.app && !SP.app.isCollapsed && SP.app.currentTab === 'case2' && SP.app.mounted?.onKey?.(e)) {
+      const hoveredView = getHoveredCvatView();
+      if (hoveredView) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+      } else if (isCursorInExtensionUI(e) && SP.app && !SP.app.isCollapsed && SP.app.currentTab === 'case2' && SP.app.mounted?.onKey?.(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
         return;
       }
+      if (!hoveredView && !isCursorInExtensionUI(e)) return;
+      if (!hoveredView) return;
+      e.preventDefault();
       const active = await SP.bridge.getActiveElement();
       if (active && active.activeId) {
         if (SP.app?.store?.track(active.activeId)) SP.app.snapshot([active.activeId]);

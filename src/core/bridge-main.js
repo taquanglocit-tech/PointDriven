@@ -1781,6 +1781,11 @@
       container.className = `pd-edge-handles-overlay pd-overlay-${viewKey}`;
       parent.appendChild(container);
 
+      const neighborCanvas = document.createElement('canvas');
+      neighborCanvas.className = 'pd-neighbor-canvas';
+      neighborCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:40;';
+      container.appendChild(neighborCanvas);
+
       if (!parent.dataset.pdHoverBound) {
         parent.dataset.pdHoverBound = '1';
         parent.addEventListener('pointerenter', () => container.classList.add('pd-cvat-view-hovered'));
@@ -1996,7 +2001,7 @@
         container.appendChild(toggleBtn);
       }
 
-      entry = { container, handles, tooltip, groundSvg, groundLine, toggleBtn };
+      entry = { container, handles, tooltip, groundSvg, groundLine, toggleBtn, neighborCanvas, neighborSig: '' };
       overlayMap.set(viewKey, entry);
       return entry;
     }
@@ -2140,6 +2145,68 @@
 
     requestAnimationFrame(updateHandlesPosition);
   }
+
+  function renderNeighborOverlays() {
+    if (!ctx?.store) {
+      requestAnimationFrame(renderNeighborOverlays);
+      return;
+    }
+    const st = ctx.store.getState?.();
+    const annotations = st?.annotations || {};
+    const states = Array.isArray(annotations.states) ? annotations.states : [];
+    const frame = st?.annotation?.player?.frame ?? st?.annotation?.canvas?.frame ?? null;
+    const activeId = annotations.activatedStateID ?? st?.canvas?.activeElement?.clientID ?? null;
+    const ci = st?.annotation?.canvas?.instance;
+    for (const viewKey of ['top', 'side', 'front']) {
+      const entry = overlayMap.get(viewKey);
+      if (!entry?.neighborCanvas) continue;
+      const sub = getSubViewData(ci, viewKey);
+      if (!sub?.camera) continue;
+      const rect = sub.canvasEl.getBoundingRect?.() || sub.canvasEl.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const tw = Math.max(1, Math.round(rect.width * dpr));
+      const th = Math.max(1, Math.round(rect.height * dpr));
+      if (entry.neighborCanvas.width !== tw || entry.neighborCanvas.height !== th) {
+        entry.neighborCanvas.width = tw;
+        entry.neighborCanvas.height = th;
+        entry.neighborSig = '';
+      }
+      const matrix = sub.camera.matrixWorldInverse?.elements?.join(',') || sub.camera.matrixWorld?.elements?.join(',') || '';
+      let sig = `${frame}|${activeId}|${states.length}|${tw}|${th}|${matrix}`;
+      for (const s of states) sig += `|${s.clientID}:${Array.isArray(s.points) ? s.points.slice(0, 9).join(',') : ''}`;
+      if (sig === entry.neighborSig) continue;
+      entry.neighborSig = sig;
+      const ctx2d = entry.neighborCanvas.getContext('2d');
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx2d.clearRect(0, 0, rect.width, rect.height);
+      const G = globalThis.CVATSuperPro?.geom;
+      if (!G?.boxCorners || !window.THREE?.Vector3) continue;
+      ctx2d.save();
+      ctx2d.strokeStyle = '#8c8c8c';
+      ctx2d.globalAlpha = 0.45;
+      ctx2d.lineWidth = 1;
+      ctx2d.setLineDash([]);
+      for (const s of states) {
+        if (s.clientID === activeId || s.outside || !Array.isArray(s.points) || s.points.length < 9) continue;
+        const box = G.pointsToBox(s.points);
+        const corners = G.boxCorners(box).map((p) => {
+          const v = new window.THREE.Vector3(p[0], p[1], p[2]);
+          v.project(sub.camera);
+          return [(v.x * 0.5 + 0.5) * rect.width, (-v.y * 0.5 + 0.5) * rect.height];
+        });
+        ctx2d.beginPath();
+        for (const [i, j] of G.BOX_EDGES) {
+          ctx2d.moveTo(corners[i][0], corners[i][1]);
+          ctx2d.lineTo(corners[j][0], corners[j][1]);
+        }
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+    }
+    requestAnimationFrame(renderNeighborOverlays);
+  }
+
+  requestAnimationFrame(renderNeighborOverlays);
 
   document.addEventListener(REQ, async (e) => {
     let msg;

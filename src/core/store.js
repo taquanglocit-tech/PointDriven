@@ -176,8 +176,8 @@
       return this.shapes.findIndex((s) => s.frame === frame);
     }
 
-    // Lấy toạ độ box và thuộc tính tại một frame bất kỳ (kèm nội suy nếu là frame giữa)
-    at(frame, interpOpts = {}) {
+    // Truy xuất pose thuần toán học cho rendering/cache; không clone attributes hoặc deep-clone payload.
+    boxAt(frame, interpOpts = {}) {
       let left = null, right = null;
       for (const s of this.shapes) {
         if (s.frame <= frame) left = s;
@@ -185,39 +185,61 @@
       }
       if (left && left.frame === frame) {
         return {
-          points: left.points.slice(),
           box: G.pointsToBox(left.points),
-          keyframe: true,
           outside: !!left.outside,
-          occluded: !!left.occluded,
-          attributes: deepClone(left.attributes && typeof left.attributes === 'object' && !Array.isArray(left.attributes) ? left.attributes : {}),
-          left,
+          keyframe: true,
         };
       }
       if (left && right) {
         const offset = (frame - left.frame) / (right.frame - left.frame);
-        // Khớp 100% với CVAT: cuboid-track.ts nội suy tuyến tính cả kích thước (L, W, H), giữ cả độ nghiêng Pitch/Roll
         const points = interpolatePointsSelective(left.points, right.points, offset, { interpSize: true, allowTilt: true, ...interpOpts });
         return {
-          points,
           box: G.pointsToBox(points),
-          keyframe: false,
           outside: !!left.outside,
-          occluded: !!left.occluded,
-          attributes: deepClone(left.attributes && typeof left.attributes === 'object' && !Array.isArray(left.attributes) ? left.attributes : {}),
-          left,
+          keyframe: false,
         };
       }
       const single = left || right;
       if (!single) return null;
       return {
-        points: single.points.slice(),
         box: G.pointsToBox(single.points),
-        keyframe: single.frame === frame,
         outside: single === right ? true : !!single.outside,
-        occluded: !!single.occluded,
-        attributes: deepClone(single.attributes && typeof single.attributes === 'object' && !Array.isArray(single.attributes) ? single.attributes : {}),
-        left: single,
+        keyframe: single.frame === frame,
+      };
+    }
+
+    // Lấy toạ độ box và thuộc tính tại một frame bất kỳ (kèm nội suy nếu là frame giữa)
+    at(frame, interpOpts = {}) {
+      const basic = this.boxAt(frame, interpOpts);
+      if (!basic) return null;
+      let source = null;
+      for (const s of this.shapes) {
+        if (s.frame <= frame) source = s;
+        else break;
+      }
+      let points = basic.box ? G.boxToPoints(basic.box) : null;
+      let left = null, right = null;
+      for (const s of this.shapes) {
+        if (s.frame <= frame) left = s;
+        else { right = s; break; }
+      }
+      if (left && left.frame === frame) {
+        points = left.points.slice();
+      } else if (left && right) {
+        const offset = (frame - left.frame) / (right.frame - left.frame);
+        points = interpolatePointsSelective(left.points, right.points, offset, { interpSize: true, allowTilt: true, ...interpOpts });
+      } else if (left || right) {
+        points = (left || right).points.slice();
+      }
+      if (!source) source = this.shapes[0] || null;
+      return {
+        points,
+        box: basic.box,
+        keyframe: basic.keyframe,
+        outside: basic.outside,
+        occluded: !!(source && source.occluded),
+        attributes: deepClone(source?.attributes && typeof source.attributes === 'object' && !Array.isArray(source.attributes) ? source.attributes : {}),
+        left,
       };
     }
 
@@ -629,9 +651,9 @@
       if (!newSize || newSize.length < 3) return;
       this.recordUndo();
       for (const sh of this.shapes) {
-        sh.points[6] = newSize[0];
-        sh.points[7] = newSize[1];
-        sh.points[8] = newSize[2];
+        const orig = G.pointsToBox(sh.points);
+        const next = G.resizeKeepBottom(orig, newSize);
+        sh.points = G.boxToPoints(next, sh.points);
       }
       this.dirty = true;
     }
@@ -653,6 +675,101 @@
       const t = deepClone(this.server);
       t.shapes = deepClone(this.shapes);
       return t;
+    }
+  }
+
+  class StaticRegistry {
+    constructor(jid) {
+      this.jid = jid;
+      this.storageKey = `pd_static_registry_v2_jid_${jid}`;
+      this.data = this.load();
+    }
+
+    load() {
+      try {
+        const raw = localStorage.getItem(this.storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.version === 2 && parsed.items) return parsed;
+        }
+      } catch {}
+      return { version: 2, originTrackId: null, items: {} };
+    }
+
+    save() {
+      try { localStorage.setItem(this.storageKey, JSON.stringify(this.data)); }
+      catch (e) { console.warn('[CVAT Super Pro] Lưu StaticRegistry thất bại:', e); }
+    }
+
+    has(trackId) {
+      return !!this.data.items[String(trackId)];
+    }
+
+    get(trackId) {
+      return this.data.items[String(trackId)] || null;
+    }
+
+    list() {
+      return Object.values(this.data.items);
+    }
+
+    addOrReplace(trackId, item) {
+      const tid = String(trackId);
+      if (!this.data.originTrackId && this.list().length === 0) {
+        this.data.originTrackId = Number(trackId);
+      }
+      this.data.items[tid] = {
+        trackId: Number(trackId),
+        labelName: item.labelName || '',
+        labelColor: item.labelColor || '#8c8c8c',
+        anchorFrame: Number(item.anchorFrame),
+        size: item.size.slice(),
+        worldPose: {
+          c: item.worldPose.c.slice(),
+          r: item.worldPose.r.slice(),
+        },
+        bridgeTrackId: item.bridgeTrackId ?? null,
+        updatedAt: Date.now(),
+      };
+      this.save();
+      return this.data.items[tid];
+    }
+
+    remove(trackId) {
+      const tid = String(trackId);
+      const wasOrigin = Number(this.data.originTrackId) === Number(trackId);
+      delete this.data.items[tid];
+      if (wasOrigin) {
+        const remaining = this.list();
+        this.data.originTrackId = remaining.length ? remaining[0].trackId : null;
+      }
+      this.save();
+    }
+
+    clear() {
+      this.data.originTrackId = null;
+      this.data.items = {};
+      this.save();
+    }
+
+    remapTrackIds(idMap) {
+      const next = {};
+      for (const [tid, item] of Object.entries(this.data.items)) {
+        const oldId = Number(tid);
+        const newId = idMap.has(oldId) ? idMap.get(oldId) : oldId;
+        item.trackId = newId;
+        if (item.bridgeTrackId != null) {
+          item.bridgeTrackId = idMap.has(item.bridgeTrackId) ? idMap.get(item.bridgeTrackId) : item.bridgeTrackId;
+        }
+        next[String(newId)] = item;
+      }
+      this.data.items = next;
+      if (this.data.originTrackId != null) {
+        this.data.originTrackId = idMap.has(this.data.originTrackId)
+          ? idMap.get(this.data.originTrackId)
+          : this.data.originTrackId;
+      }
+      this.save();
     }
   }
 
@@ -787,6 +904,7 @@
       this.frames = [];
       this.mode = 'live';
       this.profileManager = new ProfileManager(jid);
+      this.staticRegistry = new StaticRegistry(jid);
       // Trạng thái "chưa lưu" gốc của CVAT (job.annotations.hasUnsavedChanges), cập nhật qua sự kiện từ bridge-main
       this.cvatUnsaved = false;
       // Hàng đợi ghi tuần tự xuống CVAT: tránh nhiều applyTrack/refresh chạy chồng làm lệch RAM
@@ -1076,6 +1194,9 @@
       if (this.profileManager) {
         this.profileManager.remapTrackIds(idMap);
       }
+      if (this.staticRegistry) {
+        this.staticRegistry.remapTrackIds(idMap);
+      }
 
       // 2. Cập nhật Map this.tracks
       const newTracksMap = new Map();
@@ -1284,6 +1405,7 @@
   };
 
   SP.JobStore = JobStore;
+  SP.StaticRegistry = StaticRegistry;
   SP.ProfileManager = ProfileManager;
   SP.store = { interpolatePointsSelective, findAngleDiff: findAngleDiffRad, findAngleDiffRad, normalizeAngleRad, deepClone, sameShapes };
 })();

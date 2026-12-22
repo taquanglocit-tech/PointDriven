@@ -617,7 +617,7 @@
         }
         const nextShape = visibleShapes.find((s) => s.frame > frame) || visibleShapes[visibleShapes.length - 1];
         if (nextShape) {
-          await SP.bridge.call('jumpToFrame', { frame: nextShape.frame });
+          await SP.bridge.changeFrame(nextShape.frame);
         }
       });
       if (jumpVisibleBtn) {
@@ -664,6 +664,45 @@
           showCreateProfilePopover(e.currentTarget, activeId, frame, curSize);
         }
       );
+    }
+
+    const registry = SP.app?.store?.staticRegistry;
+    let staticBtn = null;
+    if (registry?.has(activeId)) {
+      const item = registry.get(activeId);
+      staticBtn = btn(
+        null,
+        `Vật tĩnh (f${item.anchorFrame})`,
+        null,
+        'Quản lý vật tĩnh',
+        () => SP.staticTransfer?.openModal?.(activeId)
+      );
+    } else {
+      staticBtn = btn(
+        null,
+        '+ Vật tĩnh',
+        null,
+        'Đăng ký vật tĩnh tại frame hiện tại',
+        async () => {
+          await SP.staticTransfer?.registerCurrentTrack?.(activeId);
+          updateHud(true);
+        }
+      );
+    }
+    let staticSyncBtn = null;
+    if (registry?.has(activeId)) {
+      staticSyncBtn = btn(
+        SP.icons.autoFix ? SP.icons.autoFix(12) : null,
+        'Nội suy tĩnh',
+        null,
+        'Đồng bộ các vật tĩnh khác tại frame hiện tại theo vật mốc này',
+        async () => {
+          await SP.staticTransfer?.syncRegisteredTrack?.(activeId);
+          updateHud(true);
+        }
+      );
+      staticSyncBtn.style.borderColor = '#52c41a';
+      staticSyncBtn.style.color = '#73d13d';
     }
 
     const dragHandle = h('span', {
@@ -723,6 +762,8 @@
     if (jumpVisibleBtn) items.push(jumpVisibleBtn);
     items.push(flipBtn, groundBtn, lockBtn, ghostBtn);
     if (profileBtn) items.push(profileBtn);
+    if (staticBtn) items.push(staticBtn);
+    if (staticSyncBtn) items.push(staticSyncBtn);
     items.push(drawerBtn, moreBtn);
 
     hud.append(...items);

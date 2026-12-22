@@ -1710,10 +1710,10 @@
       const targetClientId = tr?.key ?? numVal;
 
       // Nếu track có dữ liệu và frame hiện tại không chứa track này, tự động nhảy tới frame đầu tiên của nó
-      if (tr && tr.shapes && tr.shapes.size > 0) {
-        const curFrame = Number(app.frame ?? 0);
-        if (!tr.shapes.has(curFrame)) {
-          const allFrames = [...tr.shapes.keys()].sort((a, b) => a - b);
+      if (tr && Array.isArray(tr.shapes) && tr.shapes.length > 0) {
+        const curFrame = Number(app.currentFrame ?? 0);
+        if (!tr.shapes.some((s) => s.frame === curFrame)) {
+          const allFrames = tr.shapes.map((s) => s.frame).sort((a, b) => a - b);
           if (allFrames.length > 0) {
             await SP.bridge.changeFrame(allFrames[0]);
           }

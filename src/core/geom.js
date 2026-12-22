@@ -121,6 +121,34 @@
     return out;
   }
 
+  function poseFromBox(box) {
+    return { c: box.c.slice(), r: box.r.slice() };
+  }
+
+  function invertRigidPose(pose) {
+    const ax = axes(pose.r);
+    const ex = ax.ex, ey = ax.ey, ez = ax.ez;
+    const invEx = [ex[0], ey[0], ez[0]];
+    const invEy = [ex[1], ey[1], ez[1]];
+    const invEz = [ex[2], ey[2], ez[2]];
+    const c = [
+      -(invEx[0] * pose.c[0] + invEx[1] * pose.c[1] + invEx[2] * pose.c[2]),
+      -(invEy[0] * pose.c[0] + invEy[1] * pose.c[1] + invEy[2] * pose.c[2]),
+      -(invEz[0] * pose.c[0] + invEz[1] * pose.c[1] + invEz[2] * pose.c[2]),
+    ];
+    return { c, r: axesToEuler({ ex: invEx, ey: invEy, ez: invEz }) };
+  }
+
+  function composeRigidPose(poseA, poseB) {
+    const axA = axes(poseA.r);
+    const axB = axes(poseB.r);
+    const ex = localToWorld(axA.ex, [0, 0, 0], axB);
+    const ey = localToWorld(axA.ey, [0, 0, 0], axB);
+    const ez = localToWorld(axA.ez, [0, 0, 0], axB);
+    const c = add(poseB.c, localToWorld(poseA.c, [0, 0, 0], axB));
+    return { c, r: axesToEuler({ ex, ey, ez }) };
+  }
+
   function percentile(sorted, p) {
     if (!sorted.length) return NaN;
     const i = Math.min(sorted.length - 1, Math.max(0, Math.round((sorted.length - 1) * p)));
@@ -1071,7 +1099,7 @@
   SP.geom = {
     pointsToBox, boxToPoints, cloneBox, axes, axesToEuler, rotateLocal, quickFlipHeading,
     dot, add, sub, scale, cross, norm, normalize, worldToLocal, localToWorld, boxCorners, BOX_EDGES,
-    resizeKeepBottom, resizeKeepAnchor, getBoxLocalExtents,
+    resizeKeepBottom, resizeKeepAnchor, getBoxLocalExtents, poseFromBox, invertRigidPose, composeRigidPose,
     estimateGround, snapToGround, countPointsInsideBox, getPointsInsideBox, transformPointsBetweenBoxes,
     transferStaticBox, boxSDF, analyzeBoxPointsSDF, analyzeBoxPointsQC, fitCenterToPoints, expandShellSingleShot,
     estimateGroundTerrain, snapToGroundTerrain,

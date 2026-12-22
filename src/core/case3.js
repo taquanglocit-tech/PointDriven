@@ -322,7 +322,7 @@
           }
           const res = SP.qa.set(patch);
           if (!res.ok) {
-            alert(res.error);
+            SP.app?.setStatus?.(res.error || 'Không thể lưu thay đổi QA.', 'error');
             return;
           }
 

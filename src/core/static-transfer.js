@@ -10,6 +10,12 @@
 
   function getApp() { return SP.app; }
   function getStore() { return SP.app?.store; }
+  function showError(message) {
+    getApp()?.setStatus?.(message, 'error');
+  }
+  function showOk(message) {
+    getApp()?.setStatus?.(message, 'ok');
+  }
 
   async function getCurrentCvatFrame() {
     try {
@@ -261,12 +267,12 @@
         const tgtId = Number(tgtIdInput.value);
 
         if (isNaN(srcFrame) || isNaN(refId) || isNaN(dstFrame) || isNaN(tgtId)) {
-          alert('Vui lòng điền đầy đủ Frame và Track ID cho cả 2 nhóm!');
+          showError('Vui lòng điền đầy đủ Frame và Track ID cho cả 2 nhóm!');
           return;
         }
 
         if (refId === tgtId) {
-          alert('Vật mốc B và vật đích A phải là 2 Track ID khác nhau!');
+          showError('Vật mốc B và vật đích A phải là 2 Track ID khác nhau!');
           return;
         }
 
@@ -274,16 +280,16 @@
         const tgtTrack = store?.track(tgtId);
 
         if (!refTrack) {
-          alert(`Không tìm thấy dữ liệu cho Track mốc #${refId}!`);
+          showError(`Không tìm thấy dữ liệu cho Track mốc #${refId}!`);
           return;
         }
         if (!tgtTrack) {
-          alert(`Không tìm thấy dữ liệu cho Track đích #${tgtId}!`);
+          showError(`Không tìm thấy dữ liệu cho Track đích #${tgtId}!`);
           return;
         }
 
         if (!refTrack.at(srcFrame) || !tgtTrack.at(srcFrame)) {
-          alert(`Tại frame nguồn f${srcFrame}, cả 2 vật #${refId} và #${tgtId} đều phải có box chuẩn!`);
+          showError(`Tại frame nguồn f${srcFrame}, cả 2 vật #${refId} và #${tgtId} đều phải có box chuẩn!`);
           return;
         }
 
@@ -300,14 +306,14 @@
           }
         } else {
           if (!refTrack.at(dstFrame)) {
-            alert(`Vật mốc #${refId} không có box tại frame đích f${dstFrame} để làm điểm tựa!`);
+            showError(`Vật mốc #${refId} không có box tại frame đích f${dstFrame} để làm điểm tựa!`);
             return;
           }
           targetFrames.push(dstFrame);
         }
 
         if (targetFrames.length === 0) {
-          alert('Không có frame đích nào thỏa mãn (vật mốc B phải có box ở các frame đó)!');
+          showError('Không có frame đích nào thỏa mãn (vật mốc B phải có box ở các frame đó)!');
           return;
         }
 
@@ -323,10 +329,10 @@
             app?.setStatus?.(`Đã căn chỉnh vật #${tgtId} sang ${res.count} frame theo mốc #${refId}`, 'ok');
             closeModal();
           } else {
-            alert(`Lỗi tính toán: ${res.reason}`);
+            showError(`Lỗi tính toán: ${res.reason}`);
           }
         } catch (err) {
-          alert(`Lỗi: ${err.message || err}`);
+          showError(`Lỗi: ${err.message || err}`);
         } finally {
           submitBtn.disabled = false;
           submitBtn.textContent = 'Tính toán vị trí';
@@ -396,11 +402,93 @@
     }
   }
 
+  function registerCurrentTrack(trackId) {
+    const app = getApp();
+    const store = getStore();
+    const registry = store?.staticRegistry;
+    if (!registry || trackId == null) return { ok: false, reason: 'registry-unavailable' };
+    const track = store.track(trackId);
+    if (!track) return { ok: false, reason: 'track-not-found' };
+    const frame = Number(app?.currentFrame ?? 0);
+    const pos = track.boxAt(frame);
+    if (!pos || pos.outside) return { ok: false, reason: 'outside-or-missing', frame };
+
+    let bridgeTrackId = null;
+    if (registry.list().length > 0) {
+      const bridge = registry.list().find((item) => {
+        const t = store.track(item.trackId);
+        const p = t?.boxAt(frame);
+        return p && !p.outside;
+      });
+      if (!bridge) {
+        return { ok: false, reason: 'no-bridge', frame };
+      }
+      bridgeTrackId = bridge.trackId;
+    }
+    const item = registry.addOrReplace(trackId, {
+      trackName: track.labelName || '',
+      labelName: track.labelName || `Track #${trackId}`,
+      labelColor: track.labelColor || '#8c8c8c',
+      anchorFrame: frame,
+      size: pos.box.s.slice(),
+      worldPose: SP.geom.poseFromBox(pos.box),
+      bridgeTrackId,
+    });
+    app?.setStatus?.(`Đã đăng ký Track #${trackId} làm vật tĩnh tại f${frame}`, 'ok');
+    SP.hud?.update?.(true);
+    return { ok: true, item };
+  }
+
+  async function syncRegisteredTrack(trackId, targetFrames = null) {
+    const app = getApp();
+    const store = getStore();
+    const registry = store?.staticRegistry;
+    if (!registry?.has(trackId)) return { ok: false, reason: 'not-registered' };
+    const source = store.track(trackId);
+    if (!source) return { ok: false, reason: 'track-not-found' };
+    const frameNow = Number(app?.currentFrame ?? 0);
+    const sourceNow = source.boxAt(frameNow);
+    if (!sourceNow || sourceNow.outside) return { ok: false, reason: 'source-outside' };
+    const sourceItem = registry.get(trackId);
+    const sourceAnchor = source.boxAt(sourceItem.anchorFrame);
+    if (!sourceAnchor) return { ok: false, reason: 'missing-source-anchor' };
+
+    const frames = targetFrames?.length ? targetFrames : [frameNow];
+    const modified = [];
+    app?.snapshot?.([trackId]);
+    for (const item of registry.list()) {
+      if (item.trackId === Number(trackId)) continue;
+      const track = store.track(item.trackId);
+      if (!track) continue;
+      for (const frame of frames) {
+        const targetNow = track.boxAt(frame);
+        if (!targetNow || targetNow.outside) continue;
+        const targetAnchor = track.boxAt(item.anchorFrame);
+        if (!targetAnchor) continue;
+        const next = SP.geom.transferStaticBox(sourceAnchor.box, targetAnchor.box, sourceNow.box);
+        next.s = item.size.slice();
+        track.setBox(frame, next);
+        modified.push(track.id);
+        track.dirty = true;
+      }
+    }
+    const uniqueIds = [...new Set(modified)];
+    for (const id of uniqueIds) {
+      const track = store.track(id);
+      if (track) await store.syncTrackToCvat?.(track);
+    }
+    app?.setStatus?.(`Đã nội suy tĩnh ${uniqueIds.length} vật tại ${frames.length} frame`, 'ok');
+    return { ok: true, modifiedIds: uniqueIds };
+  }
+
   SP.staticTransfer = {
     openModal,
     closeModal,
     toggleMode,
     isActive,
     handleObjectActivated,
+    registerCurrentTrack,
+    syncRegisteredTrack,
+    getRegistry: () => getStore()?.staticRegistry,
   };
 })();

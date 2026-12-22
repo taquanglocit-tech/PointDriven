@@ -103,7 +103,7 @@
       const activeId = trackId ?? SP.app?.currentTrackId;
       if (activeId != null) {
         if (SP.app?.store?.track(activeId)) SP.app.snapshot([activeId]);
-        await SP.bridge.flipActiveHeading(activeId, SP.app?.frame ?? 0, false);
+        await SP.bridge.flipActiveHeading(activeId, SP.app?.currentFrame, false);
         if (SP.app?.store) {
           await SP.app.store.syncFromCvat();
           SP.app.changed?.();
@@ -117,7 +117,7 @@
       const activeId = trackId ?? SP.app?.currentTrackId;
       if (activeId != null) {
         if (SP.app?.store?.track(activeId)) SP.app.snapshot([activeId]);
-        await SP.bridge.flipActiveHeading(activeId, SP.app?.frame ?? 0, true);
+        await SP.bridge.flipActiveHeading(activeId, SP.app?.currentFrame, true);
         if (SP.app?.store) {
           await SP.app.store.syncFromCvat();
           SP.app.changed?.();
@@ -158,7 +158,13 @@
 
   // API giữ nguyên để tương thích
   SP.contextMenu = {
-    show: () => {},
+    show: (x, y, trackId) => {
+      const activeId = trackId ?? SP.app?.currentTrackId;
+      if (activeId != null) {
+        SP.app?.openDrawer?.({ trackId: activeId, tab: 'case2' });
+        SP.app?.setStatus?.(`Đã mở Sửa chuỗi cho Track #${activeId}`, 'ok');
+      }
+    },
     close: () => {},
   };
 })();
